@@ -12,5 +12,6 @@
     "rootDir": ".",
     "resolveJsonModule": true
   },
-  "include": ["src", "netlify/functions"]
+  "include": ["src", "netlify/functions"],
+  "exclude": ["src/**/*.test.ts", "dist", "node_modules"]
 }

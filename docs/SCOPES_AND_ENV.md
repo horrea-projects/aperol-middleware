@@ -41,11 +41,35 @@ Tout autre scope non listé dans « requis » est **optionnel** pour ce dépôt 
 
 | Variable                               | Description                                                 |
 | -------------------------------------- | ----------------------------------------------------------- |
+| `SHOPIFY_API_VERSION`                  | Version Admin GraphQL (`YYYY-MM`). Défaut **`2026-10`**. Shopify exige ≥ `2026-04` avant le 2027-01-01. |
 | `PROD_SHOPIFY_STORE_DOMAIN`            | Domaine du shop **production** (repli possible : `SHOPIFY_STORE_DOMAIN`). |
 | `PROD_SHOPIFY_ADMIN_ACCESS_TOKEN`      | *(Optionnel si client credentials)* Token Admin API statique (repli : `SHOPIFY_ADMIN_ACCESS_TOKEN`). |
 | `PROD_SHOPIFY_UK_LOCATION_ID`          | ID numérique location UK **production** (repli : `SHOPIFY_UK_LOCATION_ID`). |
 | `PROD_SHOPIFY_CLIENT_ID` / `CLIENT_SECRET` | **Dev Dashboard** : id + secret d’app ; le middleware obtient un access token (~24 h) et le **rafraîchit tout seul** (cache en mémoire par instance). Repli : `SHOPIFY_CLIENT_*`. |
 | `STAGING_SHOPIFY_*`                    | Même famille pour le **staging** (sans repli sur les vars prod). |
+
+### Tester sur le staging
+
+Utiliser **uniquement** les variables `STAGING_SHOPIFY_*` (et éventuellement `STAGING_BYRD_*` / `STAGING_WMS_*`) — jamais les credentials prod.
+
+1. Renseigner dans `.env` (ou Netlify) :
+   - `STAGING_SHOPIFY_STORE_DOMAIN`
+   - `STAGING_SHOPIFY_UK_LOCATION_ID`
+   - soit `STAGING_SHOPIFY_ADMIN_ACCESS_TOKEN`, soit `STAGING_SHOPIFY_CLIENT_ID` + `STAGING_SHOPIFY_CLIENT_SECRET`
+2. (Optionnel) `SHOPIFY_API_VERSION=2026-10` pour forcer la version ; sinon le défaut code s’applique.
+3. Auth GraphQL :
+   ```bash
+   SHOPIFY_TARGET=staging npm run shopify:auth-check
+   ```
+4. Sync manuelle staging (dashboard connecté ou cron `sync-uk-staging`) :
+   - `POST /.netlify/functions/sync-uk-now` avec cible staging, **ou**
+   - `GET/POST /.netlify/functions/sync-uk-staging` (planifié), **ou**
+   - test un SKU : `/.netlify/functions/sync-uk-stock-sku-now` avec `target=staging` et un SKU connu.
+5. Diagnostic runtime : `GET /.netlify/functions/shopify-config-snapshot` → vérifier `apiVersion`, `staging.graphql.ok`, `staging.snapshot.authMode`.
+6. Contrôles attendus après montée API 2026-10 :
+   - ajustements avec `@idempotent` + `changeFromQuantity` (pas d’erreur de directive manquante) ;
+   - en cas de concurrence stock : lignes `skipped_stale_quantity` (log + skip, run non crashé) ;
+   - le dashboard affiche encore variante / type produit (via `variants(first:1)`).
 
 ### Auth Shopify : deux modes (cumul exclusif côté usage effectif)
 
@@ -185,7 +209,7 @@ En plus du message **après chaque run** (si `SLACK_PER_RUN_REPORTS` activé), l
 
 - nombre d’exécutions `sync-uk` vs sync stock seul, par cible **prod** / **staging** ;
 - total des ajustements Shopify réussis et des lignes en erreur / ignorées ;
-- liste des **SKU** concernés par au moins un `user_error`, `skipped_no_inventory_item` ou `exception` (extrait, tronquée si volumineuse) ;
+- liste des **SKU** concernés par au moins un `user_error`, `skipped_no_inventory_item`, `skipped_stale_quantity` ou `exception` (extrait, tronquée si volumineuse) ;
 - extraits des runs en **échec global** (promesse rejetée ou erreurs stock).
 
 | Variable | Description |

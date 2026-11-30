@@ -71,18 +71,30 @@ export async function runStockSync(): Promise<StockSyncResult> {
     for (const item of shopItems) {
       const delta = wmsQty - item.quantity;
       if (delta === 0) continue;
-      toApply.push({ sku, quantity: delta, inventoryItemId: item.inventoryItemId });
+      toApply.push({
+        sku,
+        quantity: delta,
+        inventoryItemId: item.inventoryItemId,
+        // CAS : quantité available déjà lue (détecte les changements concurrents).
+        changeFromQuantity: item.quantity,
+      });
     }
   }
   if (needFallback.length > 0) {
     // Fallback API par SKU : Shopify retourne un item, on applique le delta sur cet item.
     // Le cas multi-items est déjà correctement géré quand le SKU est présent dans la location UK.
+    // Hypothèse inchangée : item absent des niveaux UK ⇒ available 0.
     const fb = await shopify.fetchInventoryItemsBySkus(needFallback);
     for (const sku of needFallback) {
       const wmsQty = wmsMerged.get(sku)!;
       const iid = fb.get(sku);
       if (!iid) continue;
-      toApply.push({ sku, quantity: wmsQty, inventoryItemId: iid });
+      toApply.push({
+        sku,
+        quantity: wmsQty,
+        inventoryItemId: iid,
+        changeFromQuantity: 0,
+      });
     }
   }
   if (toApply.length === 0) {

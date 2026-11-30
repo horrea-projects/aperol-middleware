@@ -88,7 +88,8 @@ Copiez **`.env.example`** vers **`.env`** et complétez. Résumé :
 | Zone | Variables |
 |------|-----------|
 | **Shopify (prod)** | `PROD_SHOPIFY_STORE_DOMAIN`, `PROD_SHOPIFY_UK_LOCATION_ID`, et **soit** `PROD_SHOPIFY_ADMIN_ACCESS_TOKEN` **soit** `PROD_SHOPIFY_CLIENT_ID` + `PROD_SHOPIFY_CLIENT_SECRET` (rafraîchissement auto du jeton ~24 h). Repli : anciens `SHOPIFY_*`. |
-| **Shopify (staging)** | Idem avec préfixe `STAGING_SHOPIFY_*` |
+| **Shopify API** | `SHOPIFY_API_VERSION` (défaut `2026-10`, format `YYYY-MM`) |
+| **Shopify (staging)** | Idem avec préfixe `STAGING_SHOPIFY_*` — tests : [`docs/SCOPES_AND_ENV.md`](./docs/SCOPES_AND_ENV.md) § « Tester sur le staging » |
 | **Byrd** | `BYRD_API_KEY`, `BYRD_API_SECRET`, `BYRD_WAREHOUSE_ID` (recommandé), `BYRD_BASE_URL` (optionnel) |
 | **WMS générique** | `WMS_BASE_URL`, `WMS_API_KEY` (si pas Byrd) |
 | **Staging Byrd / WMS** | `STAGING_BYRD_*` ou `STAGING_WMS_*` (optionnel ; sinon réutilisation des clés prod pour la lecture WMS) |

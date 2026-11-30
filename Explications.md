@@ -28,7 +28,7 @@ Le tout tourne en **serverless** (Netlify Functions), sans base SQL. **Déploiem
 ### 2.2 Services
 
 - `src/services/shopifyService.ts`  
-  Niveaux d’inventaire UK, mapping SKU → article d’inventaire, ajustements (`inventoryAdjustQuantities`).
+  Niveaux d’inventaire UK, mapping SKU → article d’inventaire, ajustements (`inventoryAdjustQuantities` avec `@idempotent` + `changeFromQuantity`, API version via `SHOPIFY_API_VERSION`, défaut `2026-10`).
 - `src/services/wmsService.ts`  
   Abstraction WMS ; branche GetByrd si identifiants Byrd présents.
 - `src/services/byrdClient.ts`  

@@ -160,10 +160,14 @@ export const handler: Handler = async (event) => {
         };
       }
 
-      let inventoryItemId = inventoryItemsBySku.get(norm)?.[0]?.inventoryItemId;
+      const firstAtLocation = inventoryItemsBySku.get(norm)?.[0];
+      let inventoryItemId = firstAtLocation?.inventoryItemId;
+      let changeFromQuantity = firstAtLocation?.quantity ?? 0;
       if (!inventoryItemId) {
         const fb = await shopify.fetchInventoryItemsBySkus([norm]);
         inventoryItemId = fb.get(norm) ?? "";
+        // Absent des niveaux UK : même hypothèse que la sync (available = 0).
+        changeFromQuantity = 0;
       }
       if (!inventoryItemId) {
         return {
@@ -183,7 +187,7 @@ export const handler: Handler = async (event) => {
         };
       }
       const summary = await shopify.adjustInventoryLevels([
-        { sku: norm, quantity: delta, inventoryItemId }
+        { sku: norm, quantity: delta, inventoryItemId, changeFromQuantity }
       ]);
       const currentAfter = await shopify.fetchInventoryQuantityForUkLocationSku(norm);
       const deltaAfter = desired - currentAfter;
