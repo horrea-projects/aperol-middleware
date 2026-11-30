@@ -92,7 +92,11 @@ if (!token && clientId && clientSecret) {
 
 console.error("(auth:", authVia, "| shop:", storeDomain, ")\n");
 
-const endpoint = `https://${storeDomain}/admin/api/2024-10/graphql.json`;
+const apiVersionRaw = (process.env.SHOPIFY_API_VERSION ?? "").trim();
+const apiVersion =
+  /^\d{4}-\d{2}$/.test(apiVersionRaw) ? apiVersionRaw : "2026-10";
+const endpoint = `https://${storeDomain}/admin/api/${apiVersion}/graphql.json`;
+console.error("(apiVersion:", apiVersion, ")\n");
 
 const query = `
   query AppCheck {

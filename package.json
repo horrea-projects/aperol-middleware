@@ -11,6 +11,7 @@
     "shopify:auth-check": "node scripts/shopify_auth_check.mjs",
     "shopify:get-admin-token": "node scripts/shopify_get_admin_access_token_dev_dashboard.mjs",
     "shopify:get-admin-token:staging": "node scripts/shopify_get_admin_access_token_dev_dashboard_staging.mjs",
+    "test": "tsc --noEmit && node --import tsx --test src/utils/shopifyApiVersion.test.ts src/services/shopifyService.inventory.test.ts",
     "lint": "echo \"no linter configured\""
   },
   "dependencies": {
@@ -20,5 +21,8 @@
     "cross-fetch": "^4.0.0",
     "dotenv": "^16.4.5",
     "typescript": "^5.7.0"
+  },
+  "devDependencies": {
+    "tsx": "^4.23.15"
   }
 }

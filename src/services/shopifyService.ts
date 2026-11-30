@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { getConfig, type AppConfig } from "../config";
 import { HttpStatusError, httpRequest } from "../utils/http";
 import { logger } from "../utils/logger";
@@ -5,6 +6,10 @@ import {
   getShopifyAdminAccessToken,
   invalidateShopifyAccessTokenCache,
 } from "../utils/shopifyAccessToken";
+import {
+  resolveShopifyApiVersion,
+  shopifyAdminGraphqlPath,
+} from "../utils/shopifyApiVersion";
 
 /** Un seul avertissement par exécution (évite le spam dans les logs). */
 let shopifyAdminTokenFormatWarned = false;
@@ -39,12 +44,18 @@ export interface WmsStockItem {
 /** Ajustement ciblé sur un inventory item Shopify (plusieurs peuvent partager le même SKU). */
 export interface InventoryAdjustInput extends WmsStockItem {
   inventoryItemId: string;
+  /**
+   * Quantité « available » lue avant le calcul du delta — passée à
+   * `changeFromQuantity` (compare-and-swap, API ≥ 2026-04).
+   */
+  changeFromQuantity: number;
 }
 
 /** Une ligne par tentative d’ajustement de stock (SKU / delta), pour l’historique des runs. */
 export type StockAdjustLineStatus =
   | "adjusted"
   | "skipped_no_inventory_item"
+  | "skipped_stale_quantity"
   | "user_error"
   | "exception";
 
@@ -58,8 +69,61 @@ export interface StockAdjustLine {
   error?: string;
 }
 
+/** Mutation inventoryAdjustQuantities conforme API ≥ 2026-04 (`@idempotent` + userErrors.code). */
+export const INVENTORY_ADJUST_QUANTITIES_MUTATION = `
+  mutation InventoryAdjustQuantities($input: InventoryAdjustQuantitiesInput!, $idempotencyKey: String!) {
+    inventoryAdjustQuantities(input: $input) @idempotent(key: $idempotencyKey) {
+      userErrors {
+        field
+        message
+        code
+      }
+    }
+  }
+`;
+
+export type ShopifyUserError = {
+  field: string[] | null;
+  message: string;
+  code?: string | null;
+};
+
+/** True si l’erreur est un échec compare-and-swap (`changeFromQuantity` obsolète). */
+export function isChangeFromQuantityStaleError(err: ShopifyUserError): boolean {
+  if (err.code === "CHANGE_FROM_QUANTITY_STALE") return true;
+  return /changeFromQuantity|CHANGE_FROM_QUANTITY_STALE|stale/i.test(
+    err.message ?? "",
+  );
+}
+
+/** Clé d’idempotence unique par tentative d’ajustement (UUID). */
+export function newInventoryAdjustIdempotencyKey(): string {
+  return randomUUID();
+}
+
+type VariantNode = {
+  id: string;
+  legacyResourceId: string | null;
+  product: {
+    bundleComponents: {
+      edges: {
+        node: { componentProduct: { id: string } | null } | null;
+      }[];
+    };
+  } | null;
+};
+
+/** Première variante via `InventoryItem.variants` (remplace le champ déprécié `variant`). */
+export function firstVariantFromInventoryItem(item: {
+  variants?: {
+    edges?: Array<{ node?: VariantNode | null } | null> | null;
+  } | null;
+}): VariantNode | null {
+  return item.variants?.edges?.[0]?.node ?? null;
+}
+
 function shopifyGraphqlUrl(app: AppConfig): string {
-  return `https://${app.shopify.storeDomain}/admin/api/2024-10/graphql.json`;
+  return `https://${app.shopify.storeDomain}${shopifyAdminGraphqlPath()}`;
 }
 
 function shopifyAuthDebugEnabled(): boolean {
@@ -83,7 +147,8 @@ function logShopifyAuthDebug(
     authMode: s.adminToken ? "static_admin_token" : "client_credentials",
     clientIdPrefix: s.clientId ? `${s.clientId.slice(0, 10)}…` : null,
     tokenPrefix: accessToken ? `${accessToken.slice(0, 14)}…` : null,
-    graphqlPath: "/admin/api/2024-10/graphql.json",
+    apiVersion: resolveShopifyApiVersion(),
+    graphqlPath: shopifyAdminGraphqlPath(),
   });
 }
 
@@ -191,8 +256,8 @@ function inferProductKindFromProduct(p: {
   if (!p) return "simple";
   const hasBundleParts = (p.bundleComponents?.edges?.length ?? 0) > 0;
   if (hasBundleParts) return "bundle";
-  // « Composant » (SKU utilisé dans un bundle parent) : `productParents` n’existe pas sur
-  // Product en API 2024-10 — détection désactivée tant qu’on ne remonte pas la version API.
+  // « Composant » (SKU dans un bundle parent via `productParents`) : hors scope de cette
+  // montée de version API — détection volontairement non activée (voir PR).
   return "simple";
 }
 
@@ -233,15 +298,19 @@ export class ShopifyService {
                 item {
                   id
                   sku
-                  variant {
-                    id
-                    legacyResourceId
-                    product {
-                      bundleComponents(first: 1) {
-                        edges {
-                          node {
-                            componentProduct {
-                              id
+                  variants(first: 1) {
+                    edges {
+                      node {
+                        id
+                        legacyResourceId
+                        product {
+                          bundleComponents(first: 1) {
+                            edges {
+                              node {
+                                componentProduct {
+                                  id
+                                }
+                              }
                             }
                           }
                         }
@@ -269,17 +338,9 @@ export class ShopifyService {
                 item: {
                   id: string;
                   sku: string | null;
-                  variant: {
-                    id: string;
-                    legacyResourceId: string | null;
-                    product: {
-                      bundleComponents: {
-                        edges: {
-                          node: { componentProduct: { id: string } | null } | null;
-                        }[];
-                      };
-                    } | null;
-                  } | null;
+                  variants: {
+                    edges: Array<{ node: VariantNode | null }>;
+                  };
                 };
                 quantities: Array<{ name?: string | null; quantity: number }>;
               };
@@ -295,7 +356,7 @@ export class ShopifyService {
       for (const e of edges) {
         const sku = e.node.item?.sku;
         const iid = e.node.item?.id;
-        const v = e.node.item?.variant;
+        const v = firstVariantFromInventoryItem(e.node.item);
         const q = readInventoryQuantityRows(e.node.quantities);
         const variantNumericId =
           v?.legacyResourceId != null && v.legacyResourceId !== ""
@@ -311,7 +372,7 @@ export class ShopifyService {
             committed: q.committed,
             variantGid: v?.id ?? null,
             variantNumericId,
-            productKind
+            productKind,
           });
       }
       if (!pageInfo.hasNextPage || !pageInfo.endCursor) break;
@@ -364,10 +425,7 @@ export class ShopifyService {
 
       for (const e of edges) {
         const rowSku = e.node.item?.sku;
-        if (
-          rowSku != null &&
-          normalizeSku(rowSku) === want
-        ) {
+        if (rowSku != null && normalizeSku(rowSku) === want) {
           total += readInventoryQuantityRows(e.node.quantities).available;
         }
       }
@@ -422,6 +480,7 @@ export class ShopifyService {
     adjusted: number;
     skippedMissingItemId: number;
     userErrors: number;
+    staleSkipped: number;
     lines: StockAdjustLine[];
   }> {
     if (items.length === 0) {
@@ -430,20 +489,12 @@ export class ShopifyService {
         adjusted: 0,
         skippedMissingItemId: 0,
         userErrors: 0,
+        staleSkipped: 0,
         lines: [],
       };
     }
 
-    const mutation = `
-      mutation InventoryAdjustQuantities($input: InventoryAdjustQuantitiesInput!) {
-        inventoryAdjustQuantities(input: $input) {
-          userErrors {
-            field
-            message
-          }
-        }
-      }
-    `;
+    const mutation = INVENTORY_ADJUST_QUANTITIES_MUTATION;
 
     const batchSize = 20;
     const summary = {
@@ -451,6 +502,7 @@ export class ShopifyService {
       adjusted: 0,
       skippedMissingItemId: 0,
       userErrors: 0,
+      staleSkipped: 0,
     };
     const lines: StockAdjustLine[] = [];
     for (let i = 0; i < items.length; i += batchSize) {
@@ -469,10 +521,11 @@ export class ShopifyService {
           continue;
         }
 
+        const idempotencyKey = newInventoryAdjustIdempotencyKey();
         try {
           const resp = await shopifyGraphQL<{
             inventoryAdjustQuantities: {
-              userErrors: { field: string[] | null; message: string }[];
+              userErrors: ShopifyUserError[];
             };
           }>(mutation, {
             input: {
@@ -482,18 +535,41 @@ export class ShopifyService {
               changes: [
                 {
                   delta: item.quantity,
+                  changeFromQuantity: item.changeFromQuantity,
                   inventoryItemId,
                   locationId: this.ukLocationGid,
                 },
               ],
             },
+            idempotencyKey,
           });
           const errors = resp.inventoryAdjustQuantities.userErrors ?? [];
           if (errors.length > 0) {
+            const stale = errors.filter(isChangeFromQuantityStaleError);
+            if (stale.length > 0 && stale.length === errors.length) {
+              summary.staleSkipped += stale.length;
+              logger.warn("stock_adjust_stale_quantity_skipped", {
+                sku: item.sku,
+                quantity: item.quantity,
+                changeFromQuantity: item.changeFromQuantity,
+                inventoryItemId,
+                idempotencyKey,
+                userErrors: stale,
+              });
+              lines.push({
+                sku: item.sku,
+                delta: item.quantity,
+                status: "skipped_stale_quantity",
+                inventoryItemId,
+                messages: stale.map((e) => e.message),
+              });
+              continue;
+            }
             summary.userErrors += errors.length;
             logger.error("stock_adjust_user_errors", {
               sku: item.sku,
               quantity: item.quantity,
+              changeFromQuantity: item.changeFromQuantity,
               userErrors: errors,
             });
             lines.push({
@@ -510,7 +586,9 @@ export class ShopifyService {
           logger.info("stock_adjusted", {
             sku: item.sku,
             quantity: item.quantity,
+            changeFromQuantity: item.changeFromQuantity,
             inventoryItemId,
+            idempotencyKey,
           });
           lines.push({
             sku: item.sku,

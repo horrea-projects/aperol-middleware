@@ -2368,6 +2368,8 @@
         if (st === "adjusted") return "OK (ajusté)";
         if (st === "skipped_no_inventory_item")
           return "Ignoré — pas d’article Shopify pour ce SKU";
+        if (st === "skipped_stale_quantity")
+          return "Ignoré — quantité concurrente (changeFromQuantity)";
         if (st === "user_error") return "Erreur Shopify (API)";
         if (st === "exception") return "Exception réseau / technique";
         return st || "—";

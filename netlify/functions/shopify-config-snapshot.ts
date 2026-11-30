@@ -11,6 +11,10 @@ import {
   getShopifyAdminAccessToken,
   invalidateShopifyAccessTokenCache,
 } from "../../src/utils/shopifyAccessToken";
+import {
+  resolveShopifyApiVersion,
+  shopifyAdminGraphqlPath,
+} from "../../src/utils/shopifyApiVersion";
 
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
@@ -54,7 +58,7 @@ async function probeGraphql(target: SyncTarget) {
   return runWithConfig(cfg, async () => {
     invalidateShopifyAccessTokenCache(cfg);
     const token = await getShopifyAdminAccessToken(cfg);
-    const url = `https://${cfg.shopify.storeDomain}/admin/api/2024-10/graphql.json`;
+    const url = `https://${cfg.shopify.storeDomain}${shopifyAdminGraphqlPath()}`;
     const resp = await fetch(url, {
       method: "POST",
       headers: {
@@ -114,6 +118,7 @@ export const handler: Handler = async (event) => {
     body: JSON.stringify({
       note:
         "Même runtime que les autres fonctions. Si shopify:auth-check OK mais graphql 401 ici : en général env incomplet sous netlify dev (clientSecretLength: 0) ou ancien bundle — redémarrer `npm run dev`.",
+      apiVersion: resolveShopifyApiVersion(),
       prod: {
         snapshot: shopifyConfigSnapshot("prod"),
         oauth: prodOauth,
