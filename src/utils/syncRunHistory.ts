@@ -1,9 +1,14 @@
 import * as fs from "fs/promises";
 import * as path from "path";
 import type { SyncTarget } from "../config";
-import type { StockSyncResult } from "../jobs/stockSync";
+import type {
+  MultiWarehouseStockSyncResult,
+  StockSyncResult,
+} from "../jobs/stockSync";
 import { logger } from "./logger";
 import { shouldUseNetlifyBlobs } from "./storageBackend";
+
+export type StockSyncDetail = StockSyncResult | MultiWarehouseStockSyncResult;
 
 /** Plafond d’enregistrements persistés (cron ~144/jour/cible ; marge pour digest + manuels). */
 export const SYNC_RUN_HISTORY_CAP = 500;
@@ -35,7 +40,7 @@ function cloneJson<T>(v: T): T {
 }
 
 function buildStockPartFromResult(
-  res: PromiseSettledResult<StockSyncResult>,
+  res: PromiseSettledResult<StockSyncDetail>,
 ): SyncRunPart {
   if (res.status === "rejected") {
     const err = String(res.reason);
@@ -61,7 +66,7 @@ export function buildSyncUkRunRecord(
   target: SyncTarget,
   runId: string,
   durationSec: number,
-  stockRes: PromiseSettledResult<StockSyncResult>,
+  stockRes: PromiseSettledResult<StockSyncDetail>,
 ): SyncRunRecord {
   return {
     id: runId,
@@ -77,7 +82,7 @@ export function buildStockOnlyRunRecord(
   target: SyncTarget,
   runId: string,
   durationSec: number,
-  stock: StockSyncResult,
+  stock: StockSyncDetail,
 ): SyncRunRecord {
   const failed = stock.userErrors + stock.skippedMissingItemId;
   return {

@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Middleware UK — Dashboard</title>
+  <title>Middleware Byrd Aperol — Dashboard</title>
   <style>
     :root {
       --bg: #0f1419;
@@ -652,7 +652,7 @@
       <header class="site-header" aria-label="En-tête">
         <div class="site-header-inner">
           <div class="brand-block">
-            <h1>Middleware UK</h1>
+            <h1>Middleware Byrd Aperol</h1>
             <p class="product-name" id="header-shop-line">Production · …</p>
           </div>
           <div class="header-controls">
@@ -779,8 +779,12 @@
 
           <section id="section-stock" class="tab-section content-panel active">
             <h2 class="panel-title">
-              Comparaison des stocks (Byrd vs Shopify — location UK)
+              Comparaison des stocks (Byrd vs Shopify)
             </h2>
+            <p style="margin: 0 0 0.75rem; color: var(--muted); font-size: 0.9rem">
+              UK : location dédiée. FR (MVG) : uniquement les SKU gérés MVG sur la location
+              partagée Byrd (RAL Allemagne non touchée).
+            </p>
             <div
               class="refresh"
               style="
@@ -790,9 +794,21 @@
                 flex-wrap: wrap;
               "
             >
+              <label for="warehouse-select" style="color: var(--muted); font-size: 0.9rem"
+                >Entrepôt</label
+              >
+              <select
+                id="warehouse-select"
+                class="env-select"
+                aria-label="Entrepôt Byrd"
+                style="max-width: 14rem"
+              >
+                <option value="uk">UK</option>
+                <option value="fr">FR (MVG)</option>
+              </select>
               <button type="button" id="refresh-stock">Actualiser</button>
               <button type="button" id="sync-stock-now">
-                Sync stock maintenant
+                Sync stock maintenant (UK+FR)
               </button>
               <div
                 style="
@@ -1017,7 +1033,7 @@
                     style="font-size: 0.85rem; display: flex; align-items: center; gap: 0.35rem"
                   >
                     <input type="checkbox" id="sync-sched-enabled" />
-                    Planifié actif (sync UK complète pour cet env.)
+                    Planifié actif (sync Byrd UK+FR pour cet env.)
                   </label>
                   <div
                     class="auto-sync-row"
@@ -1055,7 +1071,7 @@
                     class="btn-secondary"
                     title="Lance sync-uk pour l’environnement sélectionné dans le menu (sans attendre l’intervalle)"
                   >
-                    Sync UK complète maintenant (env courant)
+                    Sync Byrd maintenant (UK+FR, env courant)
                   </button>
                 </div>
               </div>
@@ -1372,6 +1388,7 @@
       }
 
       let currentTarget = "prod";
+      let currentWarehouse = "uk";
       /** Derniers runs chargés (index aligné sur les lignes du tableau). */
       var lastSyncRuns = [];
       const autoSyncTimers = {};
@@ -2137,6 +2154,14 @@
         return "target=" + encodeURIComponent(currentTarget);
       }
 
+      function warehouseQuery() {
+        return (
+          targetQuery() +
+          "&warehouse=" +
+          encodeURIComponent(currentWarehouse || "uk")
+        );
+      }
+
       function switchEnv(target) {
         flushSyncScheduleDraftFromForm();
         flushSlackDraftFromForm();
@@ -2165,9 +2190,14 @@
           sumEl.style.display = "none";
           return;
         }
-        var loc = (data && data.locationName) || "Shopify UK";
+        var loc = (data && data.locationName) || "Shopify";
+        var whLabel =
+          (data && data.warehouseLabel) ||
+          (data && data.warehouse === "fr" ? "FR (MVG)" : "UK");
         sumEl.textContent =
-          "Byrd : " +
+          "[" +
+          whLabel +
+          "] Byrd : " +
           st.byrdProductCount +
           " produits (" +
           st.byrdUniqueSkuCount +
@@ -2193,7 +2223,7 @@
         setStockSummary(null);
         try {
           var r = await apiFetch(
-            functionsBase + "/stock-comparison?" + targetQuery(),
+            functionsBase + "/stock-comparison?" + warehouseQuery(),
           );
           var data = await r.json().catch(function () {
             return {};
@@ -2351,7 +2381,7 @@
     }
 
       function formatSyncRunKind(k) {
-        if (k === "sync-uk") return "Sync UK";
+        if (k === "sync-uk") return "Sync Byrd (UK+FR)";
         if (k === "stock") return "Stock seul";
         if (k === "shipments") return "Expéditions (ancien)";
         return k || "—";
@@ -2561,7 +2591,7 @@
             "&dryRun=" +
             encodeURIComponent(dryRun) +
             "&" +
-            targetQuery();
+            warehouseQuery();
 
           var r = await apiFetch(url, { method: "POST", cache: "no-store" });
           var data = await r.json().catch(function () {
@@ -3021,6 +3051,14 @@
         });
       }
 
+      var warehouseSel = document.getElementById("warehouse-select");
+      if (warehouseSel) {
+        warehouseSel.value = currentWarehouse;
+        warehouseSel.addEventListener("change", function () {
+          currentWarehouse = warehouseSel.value === "fr" ? "fr" : "uk";
+          loadStock();
+        });
+      }
       document
         .getElementById("refresh-stock")
         .addEventListener("click", loadStock);
@@ -3071,14 +3109,14 @@
             if (r.status === 401) return;
             var txt = await r.text();
             if (!r.ok) {
-              setApiBanner("Sync UK complète : HTTP " + r.status + " — " + txt.slice(0, 200));
+              setApiBanner("Sync Byrd : HTTP " + r.status + " — " + txt.slice(0, 200));
               return;
             }
             setApiBanner(txt.slice(0, 400));
             await loadSyncSchedulePanel();
             await loadSyncRuns();
           } catch (e) {
-            setApiBanner(e.message || "Erreur sync UK complète");
+            setApiBanner(e.message || "Erreur sync Byrd");
           } finally {
             syncUkFullBtn.disabled = false;
           }

@@ -1,14 +1,15 @@
-# Middleware Shopify ↔ GetByrd (UK)
+# Middleware Byrd Aperol
 
-Middleware **serverless** qui synchronise l’entrepôt **UK** entre **Shopify** (Admin API) et **GetByrd** (WMS). Il tourne sur **Netlify** (Functions + page statique), sans base de données.
+Middleware qui synchronise les entrepôts **Byrd UK** et **Byrd FR (MVG / Genusson)** vers **Shopify** (Admin API). Déployé sur **Coolify** (Docker) ou **Netlify** (Functions + page statique), sans base de données.
 
 ## Rôle
 
 | Flux | Direction | Périmètre |
 |------|-----------|-----------|
-| **Stocks** | GetByrd → Shopify | Uniquement la **location UK** Shopify |
+| **Stocks UK** | GetByrd → Shopify | Location UK dédiée (`PROD_SHOPIFY_UK_LOCATION_ID`) |
+| **Stocks FR (MVG)** | GetByrd → Shopify | Location FR (souvent partagée RAL+MVG) — **uniquement SKU gérés MVG** |
 
-Les deltas de stock et le filtrage par entrepôt Byrd (`BYRD_WAREHOUSE_ID`) limitent les écarts entre WMS et Shopify.
+Les deltas de stock et le filtrage par entrepôt Byrd (`BYRD_WAREHOUSE_ID` / `BYRD_FR_WAREHOUSE_ID`) limitent les écarts WMS ↔ Shopify. La sync FR **ne touche jamais** les SKU merch RAL (Allemagne) sur la location partagée.
 
 ## Architecture
 
@@ -90,7 +91,8 @@ Copiez **`.env.example`** vers **`.env`** et complétez. Résumé :
 | **Shopify (prod)** | `PROD_SHOPIFY_STORE_DOMAIN`, `PROD_SHOPIFY_UK_LOCATION_ID`, et **soit** `PROD_SHOPIFY_ADMIN_ACCESS_TOKEN` **soit** `PROD_SHOPIFY_CLIENT_ID` + `PROD_SHOPIFY_CLIENT_SECRET` (rafraîchissement auto du jeton ~24 h). Repli : anciens `SHOPIFY_*`. |
 | **Shopify API** | `SHOPIFY_API_VERSION` (défaut `2026-10`, format `YYYY-MM`) |
 | **Shopify (staging)** | Idem avec préfixe `STAGING_SHOPIFY_*` — tests : [`docs/SCOPES_AND_ENV.md`](./docs/SCOPES_AND_ENV.md) § « Tester sur le staging » |
-| **Byrd** | `BYRD_API_KEY`, `BYRD_API_SECRET`, `BYRD_WAREHOUSE_ID` (recommandé), `BYRD_BASE_URL` (optionnel) |
+| **Byrd UK** | `BYRD_API_KEY`, `BYRD_API_SECRET`, `BYRD_WAREHOUSE_ID` (recommandé), `BYRD_BASE_URL` (optionnel) |
+| **Byrd FR (MVG)** | `BYRD_FR_WAREHOUSE_ID`, `PROD_SHOPIFY_FR_LOCATION_ID` (ex. `104720695673`), optionnel `BYRD_FR_SKUS` (allowlist) — absents = FR skip, UK continue |
 | **WMS générique** | `WMS_BASE_URL`, `WMS_API_KEY` (si pas Byrd) |
 | **Staging Byrd / WMS** | `STAGING_BYRD_*` ou `STAGING_WMS_*` (optionnel ; sinon réutilisation des clés prod pour la lecture WMS) |
 | **Exclusions SKU sync stock** | Via dashboard (champ par environnement) ; fallback possible via `PROD_SYNC_EXCLUDED_SKUS` (CSV) et `STAGING_SYNC_EXCLUDED_SKUS` (CSV) |
@@ -161,13 +163,15 @@ Si le staging Shopify n’est pas configuré (`STAGING_SHOPIFY_STORE_DOMAIN` vid
 
 ## Fonctionnement de la synchronisation
 
-1. **Stock** : lecture des stocks Byrd pour l’entrepôt cible → lecture des niveaux Shopify UK → calcul des **deltas** → ajustements GraphQL (`write_inventory` requis).
+1. **Stock UK** : lecture Byrd entrepôt UK → location Shopify UK → deltas GraphQL.
+2. **Stock FR (MVG)** si configuré : lecture Byrd entrepôt FR → location Shopify FR, **seulement** les SKU ayant la clé MVG (ou `BYRD_FR_SKUS`) — jamais les SKU RAL-only.
+3. Pas de sync expéditions / fulfillments (déjà retirée) : les commandes FR restent gérées par l’intégration native Byrd ↔ Shopify si activée côté Byrd.
 
-Un rapport peut être envoyé sur **Slack** après chaque run (prod ou staging selon la config).
+Un rapport peut être envoyé sur **Slack** après chaque run (prod ou staging selon la config). Le digest quotidien détaille UK et FR séparément.
 
 ## Dashboard
 
-Url du site Netlify (racine) : en-tête avec **nom de domaine** Shopify (prod / staging), menu déroulant pour changer d’environnement, onglets **Stocks** et **Runs sync** (résumé succès/échecs par run, détail par SKU et suppression).
+Url du site (Coolify / Netlify) : en-tête **Middleware Byrd Aperol**, sélecteur d’environnement (prod / staging) et d’**entrepôt** (UK / FR MVG), onglets **Stocks** et **Runs sync**.
 
 - Onglet **Slack** : activer la « priorité dashboard » pour piloter master / message après sync / digest **sans redéployer** (stocké en Blobs Netlify ou fichier local ; les variables d’environnement restent le repli si cette option est désactivée).
 - Les appels passent `?target=prod|staging` ; côté serveur, une config dédiée est appliquée (**pas de mélange** des tokens entre prod et staging).

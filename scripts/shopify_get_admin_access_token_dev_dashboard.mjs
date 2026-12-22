@@ -66,7 +66,7 @@ const resp = await fetch(url, {
   method: "POST",
   headers: {
     "Content-Type": "application/x-www-form-urlencoded",
-    "User-Agent": "aperol-middleware-uk/1.0"
+    "User-Agent": "middleware-byrd-aperol/1.0"
   },
   body
 });

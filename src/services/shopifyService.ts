@@ -67,6 +67,8 @@ export interface StockAdjustLine {
   inventoryItemId?: string;
   messages?: string[];
   error?: string;
+  /** Région entrepôt (uk / fr) — renseigné par la sync multi-warehouse. */
+  region?: "uk" | "fr";
 }
 
 /** Mutation inventoryAdjustQuantities conforme API ≥ 2026-04 (`@idempotent` + userErrors.code). */
@@ -262,33 +264,57 @@ function inferProductKindFromProduct(p: {
 }
 
 export class ShopifyService {
-  private ukLocationGid: string;
+  private locationGid: string;
+  private syncReferenceUri: string;
 
-  constructor() {
-    this.ukLocationGid = `gid://shopify/Location/${getConfig().shopify.ukLocationId}`;
+  /**
+   * @param locationId ID numérique Shopify Location (défaut : UK).
+   * @param syncLabel libellé pour `referenceDocumentUri` (ex. sync-uk, sync-fr).
+   */
+  constructor(locationId?: string, syncLabel: string = "sync-uk") {
+    const id = (locationId ?? getConfig().shopify.ukLocationId).trim();
+    this.locationGid = `gid://shopify/Location/${id}`;
+    this.syncReferenceUri = `logistics://getbyrd/${syncLabel}`;
   }
 
-  /** Récupère le nom de la location Shopify UK (pour l'affichage dashboard). */
+  /** Factory pour une région UK / FR (location + référence sync). */
+  static forRegion(region: "uk" | "fr"): ShopifyService {
+    const cfg = getConfig();
+    const locationId =
+      region === "fr" ? cfg.shopify.frLocationId : cfg.shopify.ukLocationId;
+    return new ShopifyService(locationId, region === "fr" ? "sync-fr" : "sync-uk");
+  }
+
+  /** @deprecated Utiliser `fetchLocationName()`. */
   async fetchUkLocationName(): Promise<string> {
+    return this.fetchLocationName("Shopify UK");
+  }
+
+  /** Récupère le nom de la location Shopify (pour l'affichage dashboard). */
+  async fetchLocationName(fallback: string = "Shopify"): Promise<string> {
     const query = `
-      query UkLocationName($id: ID!) {
+      query LocationName($id: ID!) {
         location(id: $id) { name }
       }
     `;
 
     const data = await shopifyGraphQL<{
       location: { name: string | null } | null;
-    }>(query, { id: this.ukLocationGid });
+    }>(query, { id: this.locationGid });
 
-    return data?.location?.name ?? "Shopify UK";
+    return data?.location?.name ?? fallback;
   }
 
-  /** Liste les niveaux de stock (disponible) pour la location UK. Pour le dashboard. */
+  /** Liste les niveaux de stock (disponible) pour la location configurée. */
   async fetchInventoryLevelsForUkLocation(): Promise<StockLevelItem[]> {
+    return this.fetchInventoryLevelsForLocation();
+  }
+
+  async fetchInventoryLevelsForLocation(): Promise<StockLevelItem[]> {
     const out: StockLevelItem[] = [];
     let cursor: string | null = null;
     const query = `
-      query UkInventoryLevels($id: ID!, $after: String) {
+      query LocationInventoryLevels($id: ID!, $after: String) {
         location(id: $id) {
           id
           inventoryLevels(first: 250, after: $after) {
@@ -348,7 +374,7 @@ export class ShopifyService {
           };
         } | null;
       } = await shopifyGraphQL(query, {
-        id: this.ukLocationGid,
+        id: this.locationGid,
         after: cursor,
       });
       if (!data?.location?.inventoryLevels) break;
@@ -381,11 +407,15 @@ export class ShopifyService {
     return out;
   }
 
-  /** Récupère la quantité available pour un SKU précis à la location UK (utile pour tests single-SKU). */
+  /** Récupère la quantité available pour un SKU précis à la location (utile pour tests single-SKU). */
   async fetchInventoryQuantityForUkLocationSku(sku: string): Promise<number> {
+    return this.fetchInventoryQuantityForLocationSku(sku);
+  }
+
+  async fetchInventoryQuantityForLocationSku(sku: string): Promise<number> {
     let cursor: string | null = null;
     const query = `
-      query UkInventoryLevels($id: ID!, $after: String) {
+      query LocationInventoryLevels($id: ID!, $after: String) {
         location(id: $id) {
           inventoryLevels(first: 250, after: $after) {
             pageInfo { hasNextPage endCursor }
@@ -416,7 +446,7 @@ export class ShopifyService {
           };
         } | null;
       } = await shopifyGraphQL(query, {
-        id: this.ukLocationGid,
+        id: this.locationGid,
         after: cursor,
       });
 
@@ -531,13 +561,13 @@ export class ShopifyService {
             input: {
               reason: "correction",
               name: "available",
-              referenceDocumentUri: "logistics://getbyrd/sync-uk",
+              referenceDocumentUri: this.syncReferenceUri,
               changes: [
                 {
                   delta: item.quantity,
                   changeFromQuantity: item.changeFromQuantity,
                   inventoryItemId,
-                  locationId: this.ukLocationGid,
+                  locationId: this.locationGid,
                 },
               ],
             },

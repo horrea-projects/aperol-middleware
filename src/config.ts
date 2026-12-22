@@ -1,8 +1,16 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { normalizeSku } from "./utils/skuNormalize";
+import {
+  parseSkuAllowlistCsv,
+  type WarehouseRegion,
+} from "./utils/warehouseStock";
 
 /** URL de base API Byrd (prod). Construite ainsi pour ne pas dupliquer une chaîne unique repérée par le scan Netlify. */
 const BYRD_BASE = "https://" + ["api", "getbyrd", "com"].join(".");
+
+/** Libellé produit (dashboard, Slack, User-Agent). */
+export const APP_DISPLAY_NAME = "Middleware Byrd Aperol";
+export const APP_USER_AGENT = "middleware-byrd-aperol/1.0";
 
 /** Première variable définie et non vide (permet le repli SHOPIFY_* historique). */
 function envFirst(...keys: string[]): string {
@@ -57,6 +65,30 @@ export function shopifyAuthConfigured(config: AppConfig): boolean {
   return Boolean(s.clientId && s.clientSecret);
 }
 
+/**
+ * True si la sync FR (MVG) est activable : entrepôt Byrd FR + location Shopify FR.
+ * Si faux, la sync UK continue normalement et FR est ignorée (log, pas d’erreur fatale).
+ */
+export function isFrWarehouseSyncConfigured(config: AppConfig): boolean {
+  return Boolean(config.byrd.frWarehouseId && config.shopify.frLocationId);
+}
+
+/** Location Shopify numérique pour une région (UK ou FR). */
+export function shopifyLocationIdForRegion(
+  config: AppConfig,
+  region: WarehouseRegion,
+): string {
+  return region === "fr" ? config.shopify.frLocationId : config.shopify.ukLocationId;
+}
+
+/** ID entrepôt Byrd pour une région. */
+export function byrdWarehouseIdForRegion(
+  config: AppConfig,
+  region: WarehouseRegion,
+): string {
+  return region === "fr" ? config.byrd.frWarehouseId : config.byrd.warehouseId;
+}
+
 export function looksLikeShopifyUnauthorizedError(message: string): boolean {
   return /401|Invalid API key|Unauthorized|wrong password/i.test(message);
 }
@@ -76,6 +108,8 @@ export interface ShopifyConfigSnapshot {
   target: SyncTarget;
   storeDomain: string;
   ukLocationIdLength: number;
+  frLocationIdLength: number;
+  frSyncConfigured: boolean;
   authMode: "static_admin_token" | "client_credentials" | "incomplete";
   adminTokenLength: number;
   adminTokenPrefix6: string | null;
@@ -104,13 +138,27 @@ export interface AppConfig {
     /** Dev Dashboard : utilisés pour obtenir un access_token ~24 h (rafraîchi automatiquement par le middleware). */
     clientId: string;
     clientSecret: string;
+    /** Location Shopify UK dédiée (env historique `*_UK_LOCATION_ID`). */
     ukLocationId: string;
+    /**
+     * Location Shopify FR (souvent partagée RAL + MVG, ex. `byrd Fulfillment`).
+     * Vide = sync FR désactivée.
+     */
+    frLocationId: string;
   };
   byrd: {
     baseUrl: string;
     apiKey: string;
     apiSecret: string;
+    /** Entrepôt Byrd UK (`BYRD_WAREHOUSE_ID`) — rétrocompatible Coolify. */
     warehouseId: string;
+    /** Entrepôt Byrd FR / MVG (`BYRD_FR_WAREHOUSE_ID`). Vide = sync FR skip. */
+    frWarehouseId: string;
+    /**
+     * Allowlist SKU MVG (`BYRD_FR_SKUS`). Si vide : auto-découverte via clé
+     * `stocksByWarehouse[frWarehouseId]` uniquement (jamais les SKU RAL seuls).
+     */
+    frSkus: Set<string>;
   };
   wms: {
     baseUrl: string;
@@ -164,6 +212,11 @@ export function buildConfig(target: SyncTarget): AppConfig {
       .filter((s) => s !== ""),
   );
 
+  const frSkusRaw =
+    target === "staging"
+      ? (process.env.STAGING_BYRD_FR_SKUS ?? process.env.BYRD_FR_SKUS ?? "").trim()
+      : (process.env.PROD_BYRD_FR_SKUS ?? process.env.BYRD_FR_SKUS ?? "").trim();
+
   const shopify =
     target === "staging"
       ? {
@@ -171,14 +224,16 @@ export function buildConfig(target: SyncTarget): AppConfig {
           adminToken: stagingShopifyAdminTokenFromEnv(),
           clientId: (process.env.STAGING_SHOPIFY_CLIENT_ID ?? "").trim(),
           clientSecret: (process.env.STAGING_SHOPIFY_CLIENT_SECRET ?? "").trim(),
-          ukLocationId: (process.env.STAGING_SHOPIFY_UK_LOCATION_ID ?? "").trim()
+          ukLocationId: (process.env.STAGING_SHOPIFY_UK_LOCATION_ID ?? "").trim(),
+          frLocationId: (process.env.STAGING_SHOPIFY_FR_LOCATION_ID ?? "").trim(),
         }
       : {
           storeDomain: envFirst("PROD_SHOPIFY_STORE_DOMAIN", "SHOPIFY_STORE_DOMAIN"),
           adminToken: prodShopifyAdminTokenFromEnv(),
           clientId: envFirst("PROD_SHOPIFY_CLIENT_ID", "SHOPIFY_CLIENT_ID"),
           clientSecret: envFirst("PROD_SHOPIFY_CLIENT_SECRET", "SHOPIFY_CLIENT_SECRET"),
-          ukLocationId: envFirst("PROD_SHOPIFY_UK_LOCATION_ID", "SHOPIFY_UK_LOCATION_ID")
+          ukLocationId: envFirst("PROD_SHOPIFY_UK_LOCATION_ID", "SHOPIFY_UK_LOCATION_ID"),
+          frLocationId: envFirst("PROD_SHOPIFY_FR_LOCATION_ID", "SHOPIFY_FR_LOCATION_ID"),
         };
 
   const stagingUsesOwnByrd =
@@ -191,13 +246,18 @@ export function buildConfig(target: SyncTarget): AppConfig {
         apiKey: process.env.STAGING_BYRD_API_KEY ?? "",
         apiSecret: process.env.STAGING_BYRD_API_SECRET ?? "",
         warehouseId:
-          process.env.STAGING_BYRD_WAREHOUSE_ID ?? process.env.BYRD_WAREHOUSE_ID ?? ""
+          process.env.STAGING_BYRD_WAREHOUSE_ID ?? process.env.BYRD_WAREHOUSE_ID ?? "",
+        frWarehouseId:
+          (process.env.STAGING_BYRD_FR_WAREHOUSE_ID ?? process.env.BYRD_FR_WAREHOUSE_ID ?? "").trim(),
+        frSkus: parseSkuAllowlistCsv(frSkusRaw),
       }
     : {
         baseUrl: process.env.BYRD_BASE_URL ?? BYRD_BASE,
         apiKey: process.env.BYRD_API_KEY ?? "",
         apiSecret: process.env.BYRD_API_SECRET ?? "",
-        warehouseId: process.env.BYRD_WAREHOUSE_ID ?? ""
+        warehouseId: process.env.BYRD_WAREHOUSE_ID ?? "",
+        frWarehouseId: (process.env.BYRD_FR_WAREHOUSE_ID ?? "").trim(),
+        frSkus: parseSkuAllowlistCsv(frSkusRaw),
       };
 
   const stagingUsesOwnWms =
@@ -296,6 +356,8 @@ export function shopifyConfigSnapshot(target: SyncTarget): ShopifyConfigSnapshot
     target,
     storeDomain: s.storeDomain,
     ukLocationIdLength: s.ukLocationId.length,
+    frLocationIdLength: s.frLocationId.length,
+    frSyncConfigured: isFrWarehouseSyncConfigured(c),
     authMode,
     adminTokenLength: s.adminToken.length,
     adminTokenPrefix6: s.adminToken ? `${s.adminToken.slice(0, 6)}…` : null,
@@ -305,4 +367,10 @@ export function shopifyConfigSnapshot(target: SyncTarget): ShopifyConfigSnapshot
     shellShopifyAdminIgnoredForProd: shellIgnored,
     adminTokenProcessEnvKeysNonEmpty: adminTokenProcessEnvKeysNonEmpty(target),
   };
+}
+
+export function parseWarehouseRegion(raw: string | undefined | null): WarehouseRegion {
+  const v = (raw ?? "uk").trim().toLowerCase();
+  if (v === "fr" || v === "mvg" || v === "france") return "fr";
+  return "uk";
 }

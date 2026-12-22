@@ -2,12 +2,16 @@ import type { Handler } from "@netlify/functions";
 import {
   assertConfig,
   buildConfig,
+  byrdWarehouseIdForRegion,
   getConfig,
+  isFrWarehouseSyncConfigured,
   looksLikeShopifyUnauthorizedError,
   parseSyncTarget,
+  parseWarehouseRegion,
   runWithConfig,
   shopifyAdminAuthEnvHint,
-  shopifyAuthConfigured
+  shopifyAuthConfigured,
+  shopifyLocationIdForRegion,
 } from "../../src/config";
 import { ShopifyService, type StockLevelItem } from "../../src/services/shopifyService";
 import { listByrdProducts, isByrdConfigured } from "../../src/services/byrdClient";
@@ -16,8 +20,14 @@ import {
   aggregateProductKindForSku,
   groupShopifyLevelsByNormalizedSku,
   mergeQuantitiesBySku,
+  normalizeSku,
   shortShopifyInventoryItemGid
 } from "../../src/utils/skuNormalize";
+import {
+  selectByrdStockForWarehouse,
+  warehouseRegionLabel,
+  type WarehouseRegion,
+} from "../../src/utils/warehouseStock";
 
 function countCommonSkus(
   byrdKeys: Iterable<string>,
@@ -52,6 +62,7 @@ export const handler: Handler = async (event) => {
   }
 
   const target = parseSyncTarget(event.queryStringParameters?.target);
+  const warehouse = parseWarehouseRegion(event.queryStringParameters?.warehouse);
   const config = buildConfig(target);
   try {
     assertConfig(config);
@@ -62,30 +73,55 @@ export const handler: Handler = async (event) => {
       body: JSON.stringify({
         error: "config_incomplete",
         target,
+        warehouse,
         message: String(err)
       })
     };
   }
 
   return runWithConfig(config, async () => {
+    if (warehouse === "fr" && !isFrWarehouseSyncConfigured(getConfig())) {
+      return {
+        statusCode: 200,
+        headers: CORS_HEADERS,
+        body: JSON.stringify({
+          error: "fr_not_configured",
+          message:
+            "Sync FR (MVG) non configurée : renseigner BYRD_FR_WAREHOUSE_ID et PROD_SHOPIFY_FR_LOCATION_ID (ou staging).",
+          target,
+          warehouse,
+          frSyncConfigured: false,
+          byrd: [],
+          locationName: warehouseRegionLabel("fr"),
+          shopify: [],
+          comparison: [],
+          stats: {
+            byrdProductCount: 0,
+            byrdUniqueSkuCount: 0,
+            shopifyInventoryItemCount: 0,
+            shopifyUniqueSkuCount: 0,
+            commonSkuCount: 0
+          }
+        })
+      };
+    }
+
     const byrdStock: { sku: string; quantity: number; name?: string }[] = [];
     let shopifyStock: StockLevelItem[] = [];
-    let locationName = "Shopify UK";
+    let locationName = warehouseRegionLabel(warehouse);
 
     try {
       if (isByrdConfigured()) {
         const products = await listByrdProducts();
-        const wid = getConfig().byrd.warehouseId;
-        for (const p of products) {
-          const stocks = p.stocksByWarehouse ?? {};
-          let qty = 0;
-          if (wid) {
-            qty = stocks[wid]?.available ?? 0;
-          } else {
-            const anyKey = Object.keys(stocks)[0];
-            qty = anyKey ? (stocks[anyKey]?.available ?? 0) : 0;
-          }
-          if (p.sku) byrdStock.push({ sku: p.sku, quantity: qty, name: p.name });
+        const cfg = getConfig();
+        const wid = byrdWarehouseIdForRegion(cfg, warehouse);
+        const mode = warehouse === "fr" ? "warehouse_managed_only" : "all_products";
+        const selected = selectByrdStockForWarehouse(products, wid, {
+          mode,
+          allowlist: warehouse === "fr" ? cfg.byrd.frSkus : undefined,
+        });
+        for (const row of selected) {
+          byrdStock.push({ sku: row.sku, quantity: row.quantity, name: row.name });
         }
       }
     } catch (err) {
@@ -96,6 +132,7 @@ export const handler: Handler = async (event) => {
           error: "byrd_fetch_failed",
           message: String(err),
           target,
+          warehouse,
           byrd: [],
           locationName,
           shopify: [],
@@ -113,9 +150,18 @@ export const handler: Handler = async (event) => {
 
     try {
       if (shopifyAuthConfigured(getConfig())) {
-        const shopify = new ShopifyService();
-        locationName = await shopify.fetchUkLocationName();
-        shopifyStock = await shopify.fetchInventoryLevelsForUkLocation();
+        const shopify = ShopifyService.forRegion(warehouse);
+        locationName = await shopify.fetchLocationName(warehouseRegionLabel(warehouse));
+        shopifyStock = await shopify.fetchInventoryLevelsForLocation();
+
+        // FR : location partagée RAL+MVG — n’afficher que les SKU gérés MVG côté Shopify aussi,
+        // pour ne pas noyer le tableau avec ~300 SKU merch RAL.
+        if (warehouse === "fr") {
+          const managed = new Set(byrdStock.map((b) => b.sku));
+          shopifyStock = shopifyStock.filter(
+            (s) => s.sku != null && managed.has(normalizeSku(s.sku)),
+          );
+        }
       }
     } catch (err) {
       const message = String(err);
@@ -126,6 +172,7 @@ export const handler: Handler = async (event) => {
         error: "shopify_fetch_failed",
         message,
         target,
+        warehouse,
         byrd: byrdStock,
         locationName,
         shopify: [],
@@ -160,7 +207,11 @@ export const handler: Handler = async (event) => {
     );
     const { quantities: shopifyMap, inventoryItemsBySku } =
       groupShopifyLevelsByNormalizedSku(shopifyStock);
-    const allSkus = new Set([...byrdMap.keys(), ...shopifyMap.keys()]);
+    // FR : comparaison centrée sur les SKU Byrd MVG (pas l’union avec tout RAL).
+    const allSkus =
+      warehouse === "fr"
+        ? new Set([...byrdMap.keys()])
+        : new Set([...byrdMap.keys(), ...shopifyMap.keys()]);
     const comparison = Array.from(allSkus)
       .sort()
       .map((sku) => {
@@ -177,7 +228,6 @@ export const handler: Handler = async (event) => {
         return {
           sku,
           byrd: byrdQty,
-          /** Total disponible à la location UK (somme des items si plusieurs). */
           shopify: shopifyQty,
           match,
           shopifyProductKind,
@@ -187,9 +237,7 @@ export const handler: Handler = async (event) => {
             inventoryItemNumericId: shortShopifyInventoryItemGid(it.inventoryItemId),
             variantGid: it.variantGid ?? null,
             variantNumericId: it.variantNumericId ?? null,
-            /** Disponible à la vente (aligné « Aligné » et sync). */
             available: it.quantity,
-            /** @deprecated Utiliser `available` — même valeur. */
             quantity: it.quantity,
             onHand: it.onHand ?? null,
             committed: it.committed ?? null,
@@ -199,6 +247,7 @@ export const handler: Handler = async (event) => {
       });
 
     const cfg = getConfig();
+    const locationId = shopifyLocationIdForRegion(cfg, warehouse as WarehouseRegion);
 
     const stats = {
       byrdProductCount: byrdStock.length,
@@ -213,15 +262,18 @@ export const handler: Handler = async (event) => {
       headers: CORS_HEADERS,
       body: JSON.stringify({
         target,
+        warehouse,
+        warehouseLabel: warehouseRegionLabel(warehouse),
+        frSyncConfigured: isFrWarehouseSyncConfigured(cfg),
         byrd: byrdStock,
         shopify: shopifyStock,
         locationName,
         comparison,
         stats,
         debug: {
-          byrdWarehouseId: cfg.byrd.warehouseId || null,
+          byrdWarehouseId: byrdWarehouseIdForRegion(cfg, warehouse) || null,
           byrdStockCount: byrdStock.length,
-          shopifyLocationGid: cfg.shopify.ukLocationId ? `gid://shopify/Location/${cfg.shopify.ukLocationId}` : null,
+          shopifyLocationGid: locationId ? `gid://shopify/Location/${locationId}` : null,
           shopifyAuthConfigured: shopifyAuthConfigured(cfg),
           shopifyStockCount: shopifyStock.length,
           byrdSample: byrdStock.slice(0, 10),

@@ -2,7 +2,9 @@ import type { Handler } from "@netlify/functions";
 import {
   assertConfig,
   buildConfig,
+  isFrWarehouseSyncConfigured,
   parseSyncTarget,
+  parseWarehouseRegion,
   runWithConfig,
   looksLikeShopifyUnauthorizedError,
   shopifyAdminAuthEnvHint
@@ -19,6 +21,7 @@ import {
   shortShopifyInventoryItemGid
 } from "../../src/utils/skuNormalize";
 import { loadSyncExclusionsSetForTarget } from "../../src/utils/syncExclusionsStore";
+import { warehouseRegionLabel } from "../../src/utils/warehouseStock";
 
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
@@ -39,6 +42,7 @@ export const handler: Handler = async (event) => {
   }
 
   const target = parseSyncTarget(event.queryStringParameters?.target);
+  const warehouse = parseWarehouseRegion(event.queryStringParameters?.warehouse);
   const config = buildConfig(target);
   try {
     assertConfig(config);
@@ -46,7 +50,7 @@ export const handler: Handler = async (event) => {
     return {
       statusCode: 400,
       headers: CORS_HEADERS,
-      body: JSON.stringify({ error: "config_incomplete", target, message: String(err) })
+      body: JSON.stringify({ error: "config_incomplete", target, warehouse, message: String(err) })
     };
   }
 
@@ -56,6 +60,39 @@ export const handler: Handler = async (event) => {
   if (!sku) {
     return { statusCode: 400, headers: CORS_HEADERS, body: JSON.stringify({ error: "missing_sku" }) };
   }
+
+  if (warehouse === "fr" && !isFrWarehouseSyncConfigured(config)) {
+    return {
+      statusCode: 200,
+      headers: CORS_HEADERS,
+      body: JSON.stringify({
+        target,
+        warehouse,
+        sku,
+        skipped: true,
+        reason: "fr_not_configured",
+        message:
+          "Sync FR non configurée (BYRD_FR_WAREHOUSE_ID + PROD_SHOPIFY_FR_LOCATION_ID).",
+      }),
+    };
+  }
+
+  if (warehouse === "fr" && config.byrd.frSkus.size > 0 && !config.byrd.frSkus.has(sku)) {
+    return {
+      statusCode: 200,
+      headers: CORS_HEADERS,
+      body: JSON.stringify({
+        target,
+        warehouse,
+        sku,
+        skipped: true,
+        reason: "sku_not_in_fr_allowlist",
+        message:
+          "Ce SKU n’est pas dans BYRD_FR_SKUS — refusé pour protéger les stocks RAL sur la location partagée.",
+      }),
+    };
+  }
+
   const uiExcludedSkus = await loadSyncExclusionsSetForTarget(target);
   const allExcludedSkus = new Set([...config.sync.excludedSkus, ...uiExcludedSkus]);
   if (allExcludedSkus.has(sku)) {
@@ -64,6 +101,7 @@ export const handler: Handler = async (event) => {
       headers: CORS_HEADERS,
       body: JSON.stringify({
         target,
+        warehouse,
         sku,
         skipped: true,
         reason: "sku_excluded_from_sync",
@@ -74,16 +112,16 @@ export const handler: Handler = async (event) => {
 
   return runWithConfig(config, async () => {
     const startedAt = Date.now();
-    const runId = `stock-test-sku:${target}:${Date.now()}`;
+    const runId = `stock-test-sku:${warehouse}:${target}:${Date.now()}`;
     try {
       const wms = new WmsService();
-      const shopify = new ShopifyService();
-      const locationName = await shopify.fetchUkLocationName();
+      const shopify = ShopifyService.forRegion(warehouse);
+      const locationName = await shopify.fetchLocationName(warehouseRegionLabel(warehouse));
 
-      logger.info("stock_test_sku_started", { target, runId, sku, dryRun });
+      logger.info("stock_test_sku_started", { target, warehouse, runId, sku, dryRun });
 
-      const desired = (await wms.fetchStockForUkSku(sku)).quantity;
-      const levels = await shopify.fetchInventoryLevelsForUkLocation();
+      const desired = (await wms.fetchStockForRegionSku(sku, warehouse)).quantity;
+      const levels = await shopify.fetchInventoryLevelsForLocation();
       const { quantities, inventoryItemsBySku } =
         groupShopifyLevelsByNormalizedSku(levels);
       const norm = normalizeSku(sku);
@@ -119,6 +157,7 @@ export const handler: Handler = async (event) => {
           headers: CORS_HEADERS,
           body: JSON.stringify({
             target,
+            warehouse,
             runId,
             sku: norm,
             desired,
@@ -133,9 +172,10 @@ export const handler: Handler = async (event) => {
       }
 
       if (dryRun) {
-        logger.info("stock_test_sku_dry_run", { target, runId, sku, desired, current, delta });
-        await sendSlackRunReport(`[DRY-RUN] test stock SKU ${sku} (${target}) — delta=${delta}`, {
+        logger.info("stock_test_sku_dry_run", { target, warehouse, runId, sku, desired, current, delta });
+        await sendSlackRunReport(`[DRY-RUN] test stock SKU ${sku} (${warehouse}/${target}) — delta=${delta}`, {
           target,
+          warehouse,
           runId,
           sku,
           desired,
@@ -147,6 +187,7 @@ export const handler: Handler = async (event) => {
           headers: CORS_HEADERS,
           body: JSON.stringify({
             target,
+            warehouse,
             runId,
             sku: norm,
             desired,
@@ -175,8 +216,9 @@ export const handler: Handler = async (event) => {
           headers: CORS_HEADERS,
           body: JSON.stringify({
             error: "no_inventory_item",
-            message: "Aucun article d’inventaire Shopify pour ce SKU à la location UK.",
+            message: `Aucun article d’inventaire Shopify pour ce SKU à la location ${warehouseRegionLabel(warehouse)}.`,
             target,
+            warehouse,
             runId,
             sku: norm,
             desired,
@@ -189,7 +231,7 @@ export const handler: Handler = async (event) => {
       const summary = await shopify.adjustInventoryLevels([
         { sku: norm, quantity: delta, inventoryItemId, changeFromQuantity }
       ]);
-      const currentAfter = await shopify.fetchInventoryQuantityForUkLocationSku(norm);
+      const currentAfter = await shopify.fetchInventoryQuantityForLocationSku(norm);
       const deltaAfter = desired - currentAfter;
 
       logger.info("stock_test_sku_completed", { target, runId, sku, desired, current, delta, summary });
@@ -212,6 +254,7 @@ export const handler: Handler = async (event) => {
         headers: CORS_HEADERS,
         body: JSON.stringify({
           target,
+          warehouse,
           runId,
           sku: norm,
           desired,

@@ -1,6 +1,6 @@
-# Explications du middleware Shopify ↔ GetByrd (UK)
+# Explications — Middleware Byrd Aperol (UK + FR MVG)
 
-Ce document explique comment fonctionne la liaison **stock** UK, ce qui est déjà en place, et les protections à appliquer pour limiter les mises à jour de stock non voulues. La synchronisation des **expéditions / fulfillments** vers Shopify a été **retirée** du code.
+Ce document explique comment fonctionne la liaison **stock** Byrd → Shopify (UK dédié + FR MVG sur location partagée), et les protections anti-écrasement RAL. La synchronisation des **expéditions / fulfillments** vers Shopify a été **retirée** du code (les fulfillments restent côté intégration native Byrd si activée).
 
 ---
 
@@ -118,9 +118,11 @@ Actuel : retry HTTP général.
 
 ## 8) Risques principaux et prévention
 
-### Risque A : mise à jour stock hors UK
+### Risque A : mise à jour stock hors périmètre (UK ou FR)
 
-**Prévention** : location ID Shopify forcée dans chaque mutation ; entrepôt Byrd forcé via `BYRD_WAREHOUSE_ID` ; tests anti-régression.
+**Prévention UK** : location ID Shopify forcée dans chaque mutation ; entrepôt Byrd forcé via `BYRD_WAREHOUSE_ID`.
+
+**Prévention FR (critique — location partagée RAL + MVG)** : mode `warehouse_managed_only` — seuls les SKU ayant la clé `stocksByWarehouse[BYRD_FR_WAREHOUSE_ID]` (ou l’allowlist `BYRD_FR_SKUS`) sont synchronisés. Les ~300 SKU merch RAL ne sont **jamais** mis à zéro ni ajustés. Tests : `warehouseStock.test.ts`, `stockSync.frSafety.test.ts`.
 
 ### Risque B : scopes ou token incomplets
 

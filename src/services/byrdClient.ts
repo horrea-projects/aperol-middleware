@@ -4,8 +4,9 @@
  * Limite: 5 appels/min sur /v2/login — on met en cache le token par couple (baseUrl, apiKey).
  */
 
-import { getConfig } from "../config";
+import { APP_USER_AGENT, byrdWarehouseIdForRegion, getConfig } from "../config";
 import { httpRequest } from "../utils/http";
+import type { WarehouseRegion } from "../utils/warehouseStock";
 
 const tokenCache = new Map<string, { token: string; expiresAt: number }>();
 const TOKEN_BUFFER_SECONDS = 60;
@@ -56,7 +57,7 @@ async function byrdRequest<T>(path: string, options: { method?: string; params?:
     headers: {
       Authorization: `Bearer ${token}`,
       "Content-Type": "application/json",
-      "User-Agent": "aperol-middleware-uk/1.0"
+      "User-Agent": APP_USER_AGENT
     },
     retryCount: 2
   });
@@ -83,9 +84,15 @@ export async function listByrdProducts(): Promise<ByrdProduct[]> {
   return out;
 }
 
-/** Récupère le stock (available) pour un SKU précis, côté entrepôt UK (BYRD_WAREHOUSE_ID). */
-export async function fetchByrdStockForSku(sku: string): Promise<Pick<ByrdProduct, "sku"> & { quantity: number; usedWarehouseKey: string | null }> {
-  const warehouseId = getConfig().byrd.warehouseId;
+/**
+ * Récupère le stock (available) pour un SKU précis sur un entrepôt Byrd.
+ * Défaut : UK (`BYRD_WAREHOUSE_ID`). Pour FR : passer `region: "fr"`.
+ */
+export async function fetchByrdStockForSku(
+  sku: string,
+  region: WarehouseRegion = "uk",
+): Promise<Pick<ByrdProduct, "sku"> & { quantity: number; usedWarehouseKey: string | null }> {
+  const warehouseId = byrdWarehouseIdForRegion(getConfig(), region);
   // byrd supporte un filtre `sku` sur /v2/warehouse/products
   const data = await byrdRequest<{ data?: ByrdProduct[] }>(
     "/v2/warehouse/products",
@@ -106,8 +113,8 @@ export async function fetchByrdStockForSku(sku: string): Promise<Pick<ByrdProduc
     ? (stocks as any)[usedWarehouseKey].available
     : 0;
 
-  // Sécurité: si BYRD_WAREHOUSE_ID est défini mais absent dans stocksByWarehouse,
-  // on force 0 (ne pas tomber sur un autre entrepôt).
+  // Sécurité: si l’ID entrepôt est défini mais absent dans stocksByWarehouse,
+  // on force 0 (ne pas tomber sur un autre entrepôt — critique pour FR/MVG).
   const forcedQuantity = warehouseId ? (stocks[warehouseId]?.available ?? 0) : quantity;
 
   return { sku, quantity: forcedQuantity, usedWarehouseKey };
