@@ -45,8 +45,9 @@ Tout autre scope non listé dans « requis » est **optionnel** pour ce dépôt 
 | `PROD_SHOPIFY_STORE_DOMAIN`            | Domaine du shop **production** (repli possible : `SHOPIFY_STORE_DOMAIN`). |
 | `PROD_SHOPIFY_ADMIN_ACCESS_TOKEN`      | *(Optionnel si client credentials)* Token Admin API statique (repli : `SHOPIFY_ADMIN_ACCESS_TOKEN`). |
 | `PROD_SHOPIFY_UK_LOCATION_ID`          | ID numérique location UK **production** (repli : `SHOPIFY_UK_LOCATION_ID`). |
+| `PROD_SHOPIFY_FR_LOCATION_ID`          | ID location FR (ex. `104720695673` — `byrd Fulfillment`, partagée RAL+MVG). Vide = sync FR désactivée. |
 | `PROD_SHOPIFY_CLIENT_ID` / `CLIENT_SECRET` | **Dev Dashboard** : id + secret d’app ; le middleware obtient un access token (~24 h) et le **rafraîchit tout seul** (cache en mémoire par instance). Repli : `SHOPIFY_CLIENT_*`. |
-| `STAGING_SHOPIFY_*`                    | Même famille pour le **staging** (sans repli sur les vars prod). |
+| `STAGING_SHOPIFY_*`                    | Même famille pour le **staging** (sans repli sur les vars prod), dont `STAGING_SHOPIFY_FR_LOCATION_ID`. |
 
 ### Tester sur le staging
 
@@ -179,7 +180,12 @@ Documentation : [Byrd Developer Docs](https://developers.getbyrd.com/docs/gettin
 | `BYRD_API_KEY`      | Clé API (ex. `bk_...`). **Ne pas commiter** — à mettre uniquement dans les variables d’environnement Netlify. |
 | `BYRD_API_SECRET`   | Secret API (ex. `bs_...`). **Ne pas commiter** — idem.                                                        |
 | `BYRD_BASE_URL`     | (Optionnel) Base de l’API. Si vide : défaut construit dans `config.ts` (hôte public documenté par GetByrd).   |
-| `BYRD_WAREHOUSE_ID` | (Optionnel) ID de l’entrepôt UK dans Byrd. Si un seul entrepôt, il peut être déduit.                          |
+| `BYRD_WAREHOUSE_ID` | ID de l’entrepôt **UK** dans Byrd (rétrocompat Coolify — ne pas renommer). |
+| `BYRD_FR_WAREHOUSE_ID` | ID entrepôt **FR / MVG** (Genusson). Vide = sync FR skip, UK inchangé. |
+| `BYRD_FR_SKUS` | (Recommandé) Allowlist CSV des SKU MVG (`717001,717002,717005`). Si vide : seuls les produits ayant la clé `stocksByWarehouse[BYRD_FR_WAREHOUSE_ID]` sont synchronisés — **jamais** les SKU RAL-only. |
+| `PROD_BYRD_FR_SKUS` / `STAGING_BYRD_FR_SKUS` | Override allowlist par environnement (sinon `BYRD_FR_SKUS`). |
+
+**Comment trouver `BYRD_FR_WAREHOUSE_ID`** : dans le back-office Byrd (détail entrepôt MVG / Genusson), ou via `GET /v2/warehouse/products` — les UUID d’entrepôt apparaissent comme clés de `stocksByWarehouse` (comparer avec le stock bouteilles `717001` / `717002`).
 
 L’authentification Byrd se fait via **JWT** : le middleware appelle `POST /v2/login` avec `username` = `BYRD_API_KEY` et `password` = `BYRD_API_SECRET`, puis utilise le token dans l’en-tête `Authorization: Bearer <token>` pour les appels produits (stocks).
 

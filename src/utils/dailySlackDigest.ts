@@ -1,5 +1,5 @@
-import type { SyncTarget } from "../config";
-import type { StockSyncResult } from "../jobs/stockSync";
+import { APP_DISPLAY_NAME, type SyncTarget } from "../config";
+import type { MultiWarehouseStockSyncResult, StockSyncResult } from "../jobs/stockSync";
 import { ensureLocalEnvLoaded } from "./loadEnvFile";
 import { logger } from "./logger";
 import { postSlackIncomingWebhook } from "./slack";
@@ -11,6 +11,7 @@ import {
   type SyncRunRecord,
   SYNC_RUN_HISTORY_CAP,
 } from "./syncRunHistory";
+import { warehouseRegionLabel } from "./warehouseStock";
 
 const DEFAULT_TZ = "Europe/Paris";
 const MAX_SKU_LIST = 30;
@@ -45,10 +46,69 @@ export function filterRunsForCalendarDay(
   return runs.filter((r) => formatYmdInTimeZone(r.at, timeZone) === ymd);
 }
 
-function isStockSyncDetail(d: unknown): d is StockSyncResult {
+function isStockSyncDetail(d: unknown): d is StockSyncResult | MultiWarehouseStockSyncResult {
   if (typeof d !== "object" || d === null) return false;
   const o = d as Record<string, unknown>;
   return Array.isArray(o.lines) && typeof o.appliedItems === "number";
+}
+
+function isMultiWarehouseDetail(d: unknown): d is MultiWarehouseStockSyncResult {
+  if (!isStockSyncDetail(d)) return false;
+  const o = d as unknown as Record<string, unknown>;
+  return Array.isArray(o.warehouses) || (typeof o.uk === "object" && o.uk != null);
+}
+
+function accumulateWarehouseStats(runs: SyncRunRecord[]): {
+  ukProcessed: number;
+  frProcessed: number;
+  ukApplied: number;
+  frApplied: number;
+  ukErrors: number;
+  frErrors: number;
+  frSkippedRuns: number;
+  frActiveRuns: number;
+} {
+  let ukProcessed = 0;
+  let frProcessed = 0;
+  let ukApplied = 0;
+  let frApplied = 0;
+  let ukErrors = 0;
+  let frErrors = 0;
+  let frSkippedRuns = 0;
+  let frActiveRuns = 0;
+
+  for (const run of runs) {
+    const d = run.stock.detail;
+    if (!isMultiWarehouseDetail(d)) continue;
+    const uk = d.uk;
+    const fr = d.fr;
+    if (uk) {
+      ukProcessed += uk.processedSkus ?? 0;
+      ukApplied += uk.appliedItems ?? 0;
+      ukErrors += (uk.userErrors ?? 0) + (uk.skippedMissingItemId ?? 0);
+    }
+    if (fr) {
+      if (fr.skipped) {
+        frSkippedRuns += 1;
+      } else {
+        frActiveRuns += 1;
+        frProcessed += fr.processedSkus ?? 0;
+        frApplied += fr.appliedItems ?? 0;
+        frErrors += (fr.userErrors ?? 0) + (fr.skippedMissingItemId ?? 0);
+      }
+    }
+  }
+
+  return {
+    ukProcessed,
+    frProcessed,
+    ukApplied,
+    frApplied,
+    ukErrors,
+    frErrors,
+    frSkippedRuns,
+    frActiveRuns,
+  };
 }
 
 export type DailyDigestWarning =
@@ -102,6 +162,8 @@ function sectionForTarget(
   const durAvg = runs.length ? Math.round(durationSum / runs.length) : 0;
   const durMax = runs.length ? Math.max(...runs.map((r) => r.durationSec)) : 0;
 
+  const wh = accumulateWarehouseStats(runs);
+
   const lines: string[] = [
     `*${label}*`,
     `• Exécutions enregistrées : *${runs.length}* (sync complète \`sync-uk\` : ${syncUk}, sync stock seul : ${stockOnly})`,
@@ -109,6 +171,8 @@ function sectionForTarget(
     `• Lignes en erreur / ignorées (Σ) : *${failedLineCount}* (erreurs API Shopify + SKU sans article d’inventaire, cumul sur la journée)`,
     `• Runs avec statut stock « non OK » : *${runFailures}*`,
     `• Durée des runs : moy. ~${durAvg}s, max ${durMax}s`,
+    `• *${warehouseRegionLabel("uk")}* — SKU traités (Σ) : *${wh.ukProcessed}*, ajustements : *${wh.ukApplied}*, erreurs/skip : *${wh.ukErrors}*`,
+    `• *${warehouseRegionLabel("fr")}* — runs actifs : *${wh.frActiveRuns}* (skip config : ${wh.frSkippedRuns}), SKU traités (Σ) : *${wh.frProcessed}*, ajustements : *${wh.frApplied}*, erreurs/skip : *${wh.frErrors}*`,
   ];
 
   const broken = runs.filter((r) => !r.stock.ok);
@@ -147,7 +211,7 @@ export function buildDailyDigestTextForTarget(options: {
   target: SyncTarget;
 }): DailyDigestBuildResult {
   const { runsInStore, reportYmd, timeZone, target } = options;
-  const site = options.siteLabel?.trim() || "Middleware UK";
+  const site = options.siteLabel?.trim() || APP_DISPLAY_NAME;
 
   const warnings: DailyDigestWarning[] = [];
   const yesterdayRuns = filterRunsForCalendarDay(runsInStore, reportYmd, timeZone);
